@@ -11,6 +11,12 @@
 - login com tempo de resposta equivalente para e-mail inexistente e senha errada;
 - cabeçalhos de segurança (CSP, nosniff, X-Frame-Options, Referrer-Policy);
 - testes de integração HTTP cobrindo as mudanças acima.
+- frontend: botões de envio ficam desabilitados durante a requisição, evitando
+  cadastro, login, agendamento ou cancelamento duplicados por clique duplo;
+- frontend: sessão recusada pelo servidor (ex.: após reiniciar) leva de volta
+  à tela de login com o aviso "Sua sessão expirou. Entre novamente.";
+- frontend: sair durante um reagendamento não deixa mais o formulário em modo
+  de reagendamento no próximo login.
 
 ## 1.0.0 - Prova de conceito
 
