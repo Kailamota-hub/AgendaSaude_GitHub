@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.0.1 - Robustez e segurança (sobre o MVP 2.0)
+
+- conexões com o SQLite passam a ser sempre fechadas após cada operação;
+- horários do dia atual que já passaram não são mais exibidos nem aceitos;
+- datas devem estar exatamente no formato `AAAA-MM-DD`;
+- validação do cabeçalho `Content-Length` e limite de 64 KB para o corpo;
+- limites de tamanho para nome (120), e-mail (254) e senha (128), também no frontend;
+- validação de e-mail mais rigorosa no cadastro;
+- login com tempo de resposta equivalente para e-mail inexistente e senha errada;
+- cabeçalhos de segurança (CSP, nosniff, X-Frame-Options, Referrer-Policy);
+- testes de integração HTTP cobrindo as mudanças acima.
+
 ## 1.0.0 - Prova de conceito
 
 - autenticação e cadastro de paciente;
