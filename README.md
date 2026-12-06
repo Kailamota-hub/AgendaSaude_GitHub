@@ -1,3 +1,13 @@
+# Agenda Saúde 2.0 — MVP
+
+Evolução do Projeto Integrador do quarto semestre para o quinto semestre.
+
+**[Guia da versão 2.0: execução, contas, atualização e limitações](docs/MVP_5_SEMESTRE.md)**
+
+Execute `python backend/app.py` e acesse http://127.0.0.1:8000. Testes: `python -m unittest discover -s tests`.
+
+[Documentação original da prova de conceito](docs/README_V1.md).
+
 # AgendaSaúde
 
 Prova de conceito desenvolvida para o **Projeto Integrador – Segunda Etapa** do curso de Tecnologia em Análise e Desenvolvimento de Sistemas / TSI do SENAC.
@@ -422,3 +432,6 @@ para informações sobre a licença do projeto.
 ## Observação
 
 Este repositório é uma prova de conceito acadêmica. Para produção, seria necessário reforçar autenticação, autorização, proteção de dados pessoais, logs, testes automatizados, observabilidade, política de backup e implantação segura.
+
+## Revisão do dashboard 2.0
+No Windows, execute `iniciar.bat` para carregar dados fictícios e abrir o navegador. Login administrativo: `admin@agendasaude.demo` / `Demo2026!`. O painel inclui quatro gráficos e filtros. Documentação acadêmica em `docs/entrega_5_semestre/`. Para iniciar sem amostra, use `python backend/app.py`.

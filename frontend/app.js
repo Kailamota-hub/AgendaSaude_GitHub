@@ -95,6 +95,7 @@ async function enterApp() {
     const me = await api('/api/me');
     state.user = me.user;
   }
+  if (state.user.role && state.user.role !== 'patient') { location.href = '/gestao.html'; return; }
   $('#welcomeTitle').textContent = `Olá, ${state.user.name.split(' ')[0]}!`;
   setMinimumDate();
   await loadDoctors();
@@ -182,7 +183,7 @@ $('#cancelRescheduleButton').addEventListener('click', resetRescheduleMode);
 async function loadAppointments() {
   const data = await api('/api/appointments');
   const list = $('#appointmentsList');
-  const active = data.appointments.filter((item) => item.status === 'AGENDADA');
+  const active = data.appointments.filter((item) => ['AGENDADA','CONFIRMADA'].includes(item.status));
   const cancelled = data.appointments.filter((item) => item.status === 'CANCELADA');
   $('#activeCount').textContent = active.length;
   $('#cancelledCount').textContent = cancelled.length;
@@ -200,7 +201,7 @@ function renderAppointment(item) {
   const dateObj = new Date(`${item.appointment_date}T12:00:00`);
   const day = String(dateObj.getDate()).padStart(2, '0');
   const month = dateObj.toLocaleDateString('pt-BR', { month: 'short' }).replace('.', '');
-  const cancelled = item.status === 'CANCELADA';
+  const cancelled = !['AGENDADA','CONFIRMADA'].includes(item.status);
   return `
     <article class="appointment-card ${cancelled ? 'cancelled' : ''}">
       <div class="appointment-main">

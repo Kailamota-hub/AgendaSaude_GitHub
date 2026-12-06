@@ -13,6 +13,13 @@ import os
 import secrets
 import sqlite3
 from datetime import date
+import time
+try:
+    from .management import migrate, management_get, management_post, allowed_times
+except ImportError:
+    import sys
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.parent))
+    from backend.management import migrate, management_get, management_post, allowed_times
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,7 +35,7 @@ HOST = os.environ.get("AGENDA_HOST", "127.0.0.1")
 PORT = int(os.environ.get("AGENDA_PORT", "8000"))
 
 # Sessões em memória: adequadas apenas para esta prova de conceito.
-SESSIONS: dict[str, int] = {}
+SESSIONS: dict[str, tuple[int, float]] = {}
 AVAILABLE_TIMES = ["08:00", "09:00", "10:00", "11:00", "13:00", "14:00", "15:00", "16:00"]
 
 
@@ -65,6 +72,7 @@ def initialize_database() -> None:
                 ("Maria Aparecida Santos", "maria@agendasaude.demo", salt, hashed),
             )
         conn.commit()
+        migrate(conn, password_hash, AVAILABLE_TIMES)
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict | None:
@@ -91,6 +99,8 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
 
     def _read_json(self) -> dict:
         content_length = int(self.headers.get("Content-Length", "0") or "0")
+        if content_length > 65536:
+            raise ValueError("Requisição muito grande.")
         if content_length <= 0:
             return {}
         raw = self.rfile.read(content_length)
@@ -106,7 +116,8 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization", "")
         if not auth.startswith("Bearer "):
             return None
-        return SESSIONS.get(auth.removeprefix("Bearer ").strip())
+        session = SESSIONS.get(auth.removeprefix("Bearer ").strip())
+        return session[0] if session and session[1] > time.time() else None
 
     def _require_user(self) -> int | None:
         user_id = self._current_user_id()
@@ -114,10 +125,24 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
             self._send_error_json("Autenticação necessária.", HTTPStatus.UNAUTHORIZED)
         return user_id
 
+    def _require_patient(self):
+        uid = self._require_user()
+        if uid is None: return None
+        with db_connection() as conn:
+            row = conn.execute("SELECT role FROM users WHERE id=?", (uid,)).fetchone()
+        if not row or row[0] != "patient":
+            self._send_error_json("Área exclusiva do paciente.", 403)
+            return None
+        return uid
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
+
+        if path.startswith("/api/manage/"):
+            management_get(self, path, query, db_connection)
+            return
 
         if path == "/api/health":
             self._send_json({"status": "ok", "service": "AgendaSaúde"})
@@ -129,7 +154,7 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
                 return
             with db_connection() as conn:
                 user = conn.execute(
-                    "SELECT id, name, email, created_at FROM users WHERE id = ?", (user_id,)
+                    "SELECT id, name, email, created_at, role FROM users WHERE id = ?", (user_id,)
                 ).fetchone()
             self._send_json({"user": row_to_dict(user)})
             return
@@ -159,16 +184,17 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
                     row["appointment_time"]
                     for row in conn.execute(
                         """SELECT appointment_time FROM appointments
-                           WHERE doctor_id = ? AND appointment_date = ? AND status = 'AGENDADA'""",
+                           WHERE doctor_id = ? AND appointment_date = ? AND status IN ('AGENDADA','CONFIRMADA','REALIZADA')""",
                         (doctor_id, selected_date),
                     ).fetchall()
                 }
-            slots = [time for time in AVAILABLE_TIMES if time not in booked]
+                available = allowed_times(conn, doctor_id, selected_date)
+            slots = [time for time in available if time not in booked]
             self._send_json({"date": selected_date, "doctor_id": doctor_id, "slots": slots})
             return
 
         if path == "/api/appointments":
-            user_id = self._require_user()
+            user_id = self._require_patient()
             if user_id is None:
                 return
             with db_connection() as conn:
@@ -200,6 +226,9 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
             self._send_error_json(str(exc))
             return
 
+        if path.startswith("/api/manage/"):
+            management_post(self, path, body, db_connection, AVAILABLE_TIMES)
+            return
         if path == "/api/register":
             self._register(body)
             return
@@ -213,7 +242,7 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
             self._send_json({"message": "Sessão encerrada."})
             return
         if path == "/api/appointments":
-            user_id = self._require_user()
+            user_id = self._require_patient()
             if user_id is None:
                 return
             self._create_appointment(user_id, body)
@@ -226,7 +255,7 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
         if not parsed.path.startswith("/api/appointments/"):
             self._send_error_json("Rota não encontrada.", HTTPStatus.NOT_FOUND)
             return
-        user_id = self._require_user()
+        user_id = self._require_patient()
         if user_id is None:
             return
         appointment_id = self._parse_positive_int(parsed.path.rsplit("/", 1)[-1])
@@ -245,7 +274,7 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
         if not parsed.path.startswith("/api/appointments/"):
             self._send_error_json("Rota não encontrada.", HTTPStatus.NOT_FOUND)
             return
-        user_id = self._require_user()
+        user_id = self._require_patient()
         if user_id is None:
             return
         appointment_id = self._parse_positive_int(parsed.path.rsplit("/", 1)[-1])
@@ -256,7 +285,7 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
             cur = conn.execute(
                 """UPDATE appointments
                    SET status = 'CANCELADA', updated_at = CURRENT_TIMESTAMP
-                   WHERE id = ? AND user_id = ? AND status = 'AGENDADA'""",
+                   WHERE id = ? AND user_id = ? AND status IN ('AGENDADA','CONFIRMADA')""",
                 (appointment_id, user_id),
             )
             conn.commit()
@@ -291,25 +320,25 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
             self._send_error_json("Este e-mail já está cadastrado.", HTTPStatus.CONFLICT)
             return
         token = secrets.token_urlsafe(32)
-        SESSIONS[token] = int(user_id)
-        self._send_json({"token": token, "user": {"id": user_id, "name": name, "email": email}}, HTTPStatus.CREATED)
+        SESSIONS[token] = (int(user_id), time.time() + 28800)
+        self._send_json({"token": token, "user": {"id": user_id, "name": name, "email": email, "role": "patient"}}, HTTPStatus.CREATED)
 
     def _login(self, body: dict) -> None:
         email = str(body.get("email", "")).strip().lower()
         password = str(body.get("password", ""))
         with db_connection() as conn:
             row = conn.execute(
-                "SELECT id, name, email, password_salt, password_hash FROM users WHERE email = ?",
+                "SELECT id, name, email, password_salt, password_hash, role FROM users WHERE email = ?",
                 (email,),
             ).fetchone()
         if not row or not verify_password(password, row["password_salt"], row["password_hash"]):
             self._send_error_json("E-mail ou senha inválidos.", HTTPStatus.UNAUTHORIZED)
             return
         token = secrets.token_urlsafe(32)
-        SESSIONS[token] = int(row["id"])
+        SESSIONS[token] = (int(row["id"]), time.time() + 28800)
         self._send_json({
             "token": token,
-            "user": {"id": row["id"], "name": row["name"], "email": row["email"]},
+            "user": {"id": row["id"], "name": row["name"], "email": row["email"], "role": row["role"]},
         })
 
     def _create_appointment(self, user_id: int, body: dict) -> None:
@@ -322,8 +351,12 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
             return
         try:
             with db_connection() as conn:
+                conn.execute("BEGIN IMMEDIATE")
                 if not conn.execute("SELECT 1 FROM doctors WHERE id = ? AND active = 1", (doctor_id,)).fetchone():
                     self._send_error_json("Profissional não encontrado.", HTTPStatus.NOT_FOUND)
+                    return
+                if selected_time not in allowed_times(conn, doctor_id, selected_date):
+                    self._send_error_json("Horário fora da disponibilidade.", HTTPStatus.CONFLICT)
                     return
                 if self._slot_is_booked(conn, doctor_id, selected_date, selected_time):
                     self._send_error_json("Horário indisponível. Escolha outro horário.", HTTPStatus.CONFLICT)
@@ -349,8 +382,9 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
             return
         try:
             with db_connection() as conn:
+                conn.execute("BEGIN IMMEDIATE")
                 current = conn.execute(
-                    "SELECT id FROM appointments WHERE id = ? AND user_id = ? AND status = 'AGENDADA'",
+                    "SELECT id FROM appointments WHERE id = ? AND user_id = ? AND status IN ('AGENDADA','CONFIRMADA')",
                     (appointment_id, user_id),
                 ).fetchone()
                 if not current:
@@ -359,12 +393,15 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
                 if not conn.execute("SELECT 1 FROM doctors WHERE id = ? AND active = 1", (doctor_id,)).fetchone():
                     self._send_error_json("Profissional não encontrado.", HTTPStatus.NOT_FOUND)
                     return
+                if selected_time not in allowed_times(conn, doctor_id, selected_date):
+                    self._send_error_json("Horário fora da disponibilidade.", HTTPStatus.CONFLICT)
+                    return
                 if self._slot_is_booked(conn, doctor_id, selected_date, selected_time, ignore_id=appointment_id):
                     self._send_error_json("Horário indisponível. Escolha outro horário.", HTTPStatus.CONFLICT)
                     return
                 conn.execute(
                     """UPDATE appointments
-                       SET doctor_id = ?, appointment_date = ?, appointment_time = ?, updated_at = CURRENT_TIMESTAMP
+                       SET doctor_id = ?, appointment_date = ?, appointment_time = ?, status = 'AGENDADA', updated_at = CURRENT_TIMESTAMP
                        WHERE id = ? AND user_id = ?""",
                     (doctor_id, selected_date, selected_time, appointment_id, user_id),
                 )
@@ -384,7 +421,7 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
     ) -> bool:
         sql = """SELECT 1 FROM appointments
                  WHERE doctor_id = ? AND appointment_date = ? AND appointment_time = ?
-                   AND status = 'AGENDADA'"""
+                   AND status IN ('AGENDADA','CONFIRMADA','REALIZADA')"""
         params: list[object] = [doctor_id, selected_date, selected_time]
         if ignore_id is not None:
             sql += " AND id <> ?"
@@ -441,6 +478,10 @@ def main() -> None:
     server = ThreadingHTTPServer((HOST, PORT), AgendaSaudeHandler)
     print(f"AgendaSaúde disponível em http://{HOST}:{PORT}")
     print("Para encerrar, pressione Ctrl+C.")
+    import sys
+    if "--open-browser" in sys.argv:
+        import webbrowser, threading
+        threading.Timer(0.5, lambda: webbrowser.open(f"http://{HOST}:{PORT}")).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
