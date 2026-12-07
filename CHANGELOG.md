@@ -17,6 +17,10 @@
   à tela de login com o aviso "Sua sessão expirou. Entre novamente.";
 - frontend: sair durante um reagendamento não deixa mais o formulário em modo
   de reagendamento no próximo login.
+- painel de gestão: botões de status e "Salvar disponibilidade" não enviam em
+  duplicidade, e sessão expirada leva de volta à tela de login;
+- CSP permite estilos inline, usados pelos gráficos do painel (scripts seguem
+  restritos ao próprio servidor).
 
 ## 1.0.0 - Prova de conceito
 
