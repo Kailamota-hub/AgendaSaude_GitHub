@@ -1,1 +1,109 @@
-<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>AgendaSaúde | Gestão</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/gestao.css"></head><body><header class="topbar"><div class="brand"><div class="brand-mark">+</div><strong>AgendaSaúde 2.0</strong></div><button id="logout" class="button secondary">Sair</button></header><nav class="side-nav"><a href="#indicadores">Visão geral</a><a href="#consultas">Consultas</a><a href="#horarios">Disponibilidade</a></nav><main class="page-shell management"><div class="welcome-row"><div><span class="eyebrow">GESTÃO DE ATENDIMENTOS</span><h1 id="title">Painel</h1><p>Organize consultas e disponibilidade.</p></div></div><section class="panel" id="indicadores"><h2>Indicadores da agenda</h2><div id="metrics" class="metrics"></div><div class="filters"><label>De <input type="date" id="from"></label><label>Até <input type="date" id="to"></label><label>Profissional <select id="chartDoctor"><option value="">Todos</option></select></label><label>Especialidade <select id="specialty"><option value="">Todas</option></select></label><button id="resetFilters" class="button secondary">Limpar</button></div><p id="chartScope"></p><div class="chart-grid"><article><h3>Evolução mensal</h3><div id="monthly"></div></article><article><h3>Distribuição por status</h3><div id="donut"></div></article><article><h3>Consultas por especialidade</h3><div id="specialties"></div></article><article><h3>Consultas por profissional</h3><div id="professionals"></div></article></div></section><section class="panel" id="consultas"><h2>Consultas</h2><label>Filtrar status <select id="filter"><option value="">Todos</option><option>AGENDADA</option><option>CONFIRMADA</option><option>REALIZADA</option><option>CANCELADA</option></select></label><div id="appointments" class="table-scroll"></div></section><section class="panel" id="horarios"><h2>Disponibilidade semanal</h2><p>Alterações valem para novos agendamentos; consultas existentes são preservadas.</p><label>Profissional <select id="doctor"></select></label><form id="availability"><div id="week" class="table-scroll"></div><button class="button primary">Salvar disponibilidade</button></form></section></main><div id="message" class="toast" role="status" aria-live="polite"></div><script src="/charts.js" defer></script><script src="/gestao.js" defer></script></body></html>
+<!doctype html>
+<html lang="pt-BR">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AgendaSaúde | Gestão</title>
+    <link rel="stylesheet" href="/styles.css">
+    <link rel="stylesheet" href="/gestao.css">
+</head>
+<body>
+    <header class="topbar">
+        <div class="brand">
+            <div class="brand-mark">+</div>
+            <strong>AgendaSaúde 2.0</strong>
+        </div>
+        <button id="logout" class="button secondary">Sair</button>
+    </header>
+
+    <nav class="side-nav">
+        <a href="#indicadores">Visão geral</a>
+        <a href="#consultas">Consultas</a>
+        <a href="#horarios">Disponibilidade</a>
+        <a id="careLink" href="/" hidden>Atendimentos e prontuário</a>
+    </nav>
+
+    <main class="page-shell management">
+        <div class="welcome-row">
+            <div>
+                <span class="eyebrow">GESTÃO DE ATENDIMENTOS</span>
+                <h1 id="title">Painel</h1>
+                <p>Organize consultas e disponibilidade.</p>
+            </div>
+        </div>
+
+        <section class="panel" id="indicadores">
+            <h2>Indicadores da agenda</h2>
+            <div id="metrics" class="metrics"></div>
+
+            <div class="filters">
+                <label>De <input type="date" id="from"></label>
+                <label>Até <input type="date" id="to"></label>
+                <label>Profissional
+                    <select id="chartDoctor">
+                        <option value="">Todos</option>
+                    </select>
+                </label>
+                <label>Especialidade
+                    <select id="specialty">
+                        <option value="">Todas</option>
+                    </select>
+                </label>
+                <button id="resetFilters" class="button secondary">Limpar</button>
+            </div>
+
+            <p id="chartScope"></p>
+
+            <div class="chart-grid">
+                <article>
+                    <h3>Evolução mensal</h3>
+                    <div id="monthly"></div>
+                </article>
+                <article>
+                    <h3>Distribuição por status</h3>
+                    <div id="donut"></div>
+                </article>
+                <article>
+                    <h3>Consultas por especialidade</h3>
+                    <div id="specialties"></div>
+                </article>
+                <article>
+                    <h3>Consultas por profissional</h3>
+                    <div id="professionals"></div>
+                </article>
+            </div>
+        </section>
+
+        <section class="panel" id="consultas">
+            <h2>Consultas</h2>
+            <label>Filtrar status
+                <select id="filter">
+                    <option value="">Todos</option>
+                    <option>AGENDADA</option>
+                    <option>CONFIRMADA</option>
+                    <option>REALIZADA</option>
+                    <option>CANCELADA</option>
+                </select>
+            </label>
+            <div id="appointments" class="table-scroll"></div>
+        </section>
+
+        <section class="panel" id="horarios">
+            <h2>Disponibilidade semanal</h2>
+            <p>Alterações valem para novos agendamentos; consultas existentes são preservadas.</p>
+            <label>Profissional
+                <select id="doctor"></select>
+            </label>
+            <form id="availability">
+                <div id="week" class="table-scroll"></div>
+                <button class="button primary">Salvar disponibilidade</button>
+            </form>
+        </section>
+    </main>
+
+    <div id="message" class="toast" role="status" aria-live="polite"></div>
+
+    <script src="/charts.js" defer></script>
+    <script src="/gestao.js" defer></script>
+</body>
+</html>

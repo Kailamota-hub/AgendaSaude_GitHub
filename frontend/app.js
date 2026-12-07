@@ -9,6 +9,7 @@ const state = {
 const $ = (selector) => document.querySelector(selector);
 const authSection = $('#authSection');
 const appSection = $('#appSection');
+const doctorSection = $('#doctorSection');
 const logoutButton = $('#logoutButton');
 const toast = $('#toast');
 
@@ -59,6 +60,8 @@ function showLoginScreen() {
   state.user = null;
   localStorage.removeItem('agendasaude_token');
   resetRescheduleMode();
+  if (typeof resetDoctorArea === 'function') resetDoctorArea();
+  doctorSection.classList.add('hidden');
   appSection.classList.add('hidden');
   logoutButton.classList.add('hidden');
   authSection.classList.remove('hidden');
@@ -112,7 +115,7 @@ $('#registerForm').addEventListener('submit', (event) => {
 
 function persistSession(data) {
   state.token = data.token;
-  state.user = data.user;
+  state.user = data.user; // inclui role ('patient' | 'professional' | 'admin') e doctor
   localStorage.setItem('agendasaude_token', state.token);
 }
 
@@ -123,14 +126,21 @@ logoutButton.addEventListener('click', async () => {
 
 async function enterApp() {
   authSection.classList.add('hidden');
-  appSection.classList.remove('hidden');
   logoutButton.classList.remove('hidden');
   if (!state.user) {
     const me = await api('/api/me');
     state.user = me.user;
   }
-  if (state.user.role && state.user.role !== 'patient') { location.href = '/gestao.html'; return; }
-  $('#welcomeTitle').textContent = `Olá, ${state.user.name.split(' ')[0]}!`;
+  if (state.user.role === 'admin') { location.href = '/gestao.html'; return; }
+  if (state.user.role === 'professional') {
+    appSection.classList.add('hidden');
+    await enterDoctorArea();
+    return;
+  }
+  doctorSection.classList.add('hidden');
+  appSection.classList.remove('hidden');
+  const firstName = String(state.user.name || '').trim().split(/\s+/)[0];
+  $('#welcomeTitle').textContent = firstName ? `Olá, ${firstName}!` : 'Olá!';
   setMinimumDate();
   await loadDoctors();
   await loadAppointments();
