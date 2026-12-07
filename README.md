@@ -435,3 +435,4 @@ Este repositório é uma prova de conceito acadêmica. Para produção, seria ne
 
 ## Revisão do dashboard 2.0
 No Windows, execute `iniciar.bat` para carregar dados fictícios e abrir o navegador. Login administrativo: `admin@agendasaude.demo` / `Demo2026!`. O painel inclui quatro gráficos e filtros. Documentação acadêmica em `docs/entrega_5_semestre/`. Para iniciar sem amostra, use `python backend/app.py`.
+Revisão pontual no mvp-5-semestre.
