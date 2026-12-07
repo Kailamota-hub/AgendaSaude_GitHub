@@ -20,14 +20,52 @@ function showToast(message, type = 'success') {
   showToast.timer = window.setTimeout(() => { toast.className = 'toast'; }, 3000);
 }
 
+// Rotas em que um 401 não significa sessão expirada (ex.: senha incorreta).
+const AUTH_PATHS = ['/api/login', '/api/register', '/api/logout'];
+const SESSION_EXPIRED_MESSAGE = 'Sua sessão expirou. Entre novamente.';
+
 async function api(path, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
-  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+  const sentToken = state.token;
+  if (sentToken) headers.Authorization = `Bearer ${sentToken}`;
   const response = await fetch(path, { ...options, headers });
   let data = {};
   try { data = await response.json(); } catch (_) { /* sem corpo JSON */ }
-  if (!response.ok) throw new Error(data.error || `Erro HTTP ${response.status}`);
+  if (!response.ok) {
+    // Token recusado (ex.: servidor reiniciado): volta para a tela de login.
+    if (response.status === 401 && sentToken && !AUTH_PATHS.includes(path)) {
+      if (state.token === sentToken) showLoginScreen();
+      throw new Error(SESSION_EXPIRED_MESSAGE);
+    }
+    throw new Error(data.error || `Erro HTTP ${response.status}`);
+  }
   return data;
+}
+
+// --- item 14: evita envio duplicado enquanto a requisição está em andamento ---
+async function runWhileDisabled(button, task) {
+  if (button.disabled) return;
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  try {
+    await task();
+  } finally {
+    button.disabled = false;
+    button.removeAttribute('aria-busy');
+  }
+}
+
+function showLoginScreen() {
+  state.token = '';
+  state.user = null;
+  localStorage.removeItem('agendasaude_token');
+  resetRescheduleMode();
+  if (typeof resetDoctorArea === 'function') resetDoctorArea();
+  doctorSection.classList.add('hidden');
+  appSection.classList.add('hidden');
+  logoutButton.classList.add('hidden');
+  authSection.classList.remove('hidden');
+  setAuthMode('login');
 }
 
 function setAuthMode(mode) {
@@ -41,34 +79,38 @@ function setAuthMode(mode) {
 $('#loginTab').addEventListener('click', () => setAuthMode('login'));
 $('#registerTab').addEventListener('click', () => setAuthMode('register'));
 
-$('#loginForm').addEventListener('submit', async (event) => {
+$('#loginForm').addEventListener('submit', (event) => {
   event.preventDefault();
-  try {
-    const data = await api('/api/login', {
-      method: 'POST',
-      body: JSON.stringify({ email: $('#loginEmail').value, password: $('#loginPassword').value }),
-    });
-    persistSession(data);
-    await enterApp();
-    showToast('Login realizado com sucesso.');
-  } catch (error) { showToast(error.message, 'error'); }
+  return runWhileDisabled(event.currentTarget.querySelector('[type="submit"]'), async () => {
+    try {
+      const data = await api('/api/login', {
+        method: 'POST',
+        body: JSON.stringify({ email: $('#loginEmail').value, password: $('#loginPassword').value }),
+      });
+      persistSession(data);
+      await enterApp();
+      showToast('Login realizado com sucesso.');
+    } catch (error) { showToast(error.message, 'error'); }
+  });
 });
 
-$('#registerForm').addEventListener('submit', async (event) => {
+$('#registerForm').addEventListener('submit', (event) => {
   event.preventDefault();
-  try {
-    const data = await api('/api/register', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: $('#registerName').value,
-        email: $('#registerEmail').value,
-        password: $('#registerPassword').value,
-      }),
-    });
-    persistSession(data);
-    await enterApp();
-    showToast('Cadastro criado com sucesso.');
-  } catch (error) { showToast(error.message, 'error'); }
+  return runWhileDisabled(event.currentTarget.querySelector('[type="submit"]'), async () => {
+    try {
+      const data = await api('/api/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: $('#registerName').value,
+          email: $('#registerEmail').value,
+          password: $('#registerPassword').value,
+        }),
+      });
+      persistSession(data);
+      await enterApp();
+      showToast('Cadastro criado com sucesso.');
+    } catch (error) { showToast(error.message, 'error'); }
+  });
 });
 
 function persistSession(data) {
@@ -79,14 +121,7 @@ function persistSession(data) {
 
 logoutButton.addEventListener('click', async () => {
   try { await api('/api/logout', { method: 'POST', body: '{}' }); } catch (_) {}
-  state.token = '';
-  state.user = null;
-  state.rescheduleId = null;
-  localStorage.removeItem('agendasaude_token');
-  appSection.classList.add('hidden');
-  resetDoctorArea();
-  logoutButton.classList.add('hidden');
-  authSection.classList.remove('hidden');
+  showLoginScreen();
 });
 
 async function enterApp() {
@@ -160,33 +195,37 @@ async function loadSlots() {
   } catch (error) { showToast(error.message, 'error'); }
 }
 
-$('#appointmentForm').addEventListener('submit', async (event) => {
+$('#appointmentForm').addEventListener('submit', (event) => {
   event.preventDefault();
-  if (!state.selectedTime) {
-    showToast('Escolha um horário disponível.', 'error');
-    return;
-  }
-  const payload = {
-    doctor_id: Number($('#doctorSelect').value),
-    date: $('#dateInput').value,
-    time: state.selectedTime,
-  };
-  try {
-    if (state.rescheduleId) {
-      await api(`/api/appointments/${state.rescheduleId}`, { method: 'PUT', body: JSON.stringify(payload) });
-      showToast('Consulta reagendada com sucesso.');
-      resetRescheduleMode();
-    } else {
-      await api('/api/appointments', { method: 'POST', body: JSON.stringify(payload) });
-      showToast('Consulta agendada com sucesso.');
+  return runWhileDisabled($('#appointmentSubmit'), async () => {
+    if (!state.selectedTime) {
+      showToast('Escolha um horário disponível.', 'error');
+      return;
     }
-    state.selectedTime = '';
-    await loadSlots();
-    await loadAppointments();
-  } catch (error) { showToast(error.message, 'error'); }
+    const payload = {
+      doctor_id: Number($('#doctorSelect').value),
+      date: $('#dateInput').value,
+      time: state.selectedTime,
+    };
+    try {
+      if (state.rescheduleId) {
+        await api(`/api/appointments/${state.rescheduleId}`, { method: 'PUT', body: JSON.stringify(payload) });
+        showToast('Consulta reagendada com sucesso.');
+        resetRescheduleMode();
+      } else {
+        await api('/api/appointments', { method: 'POST', body: JSON.stringify(payload) });
+        showToast('Consulta agendada com sucesso.');
+      }
+      state.selectedTime = '';
+      await loadSlots();
+      await loadAppointments();
+    } catch (error) { showToast(error.message, 'error'); }
+  });
 });
 
-$('#refreshButton').addEventListener('click', loadAppointments);
+$('#refreshButton').addEventListener('click', async () => {
+  try { await loadAppointments(); } catch (error) { showToast(error.message, 'error'); }
+});
 $('#cancelRescheduleButton').addEventListener('click', resetRescheduleMode);
 
 async function loadAppointments() {
@@ -230,14 +269,17 @@ function renderAppointment(item) {
 }
 
 async function cancelAppointment(event) {
-  const id = event.currentTarget.dataset.id;
+  const button = event.currentTarget;
+  if (button.disabled) return;
   if (!window.confirm('Deseja realmente cancelar esta consulta?')) return;
-  try {
-    await api(`/api/appointments/${id}`, { method: 'DELETE' });
-    showToast('Consulta cancelada.');
-    await loadAppointments();
-    await loadSlots();
-  } catch (error) { showToast(error.message, 'error'); }
+  await runWhileDisabled(button, async () => {
+    try {
+      await api(`/api/appointments/${button.dataset.id}`, { method: 'DELETE' });
+      showToast('Consulta cancelada.');
+      await loadAppointments();
+      await loadSlots();
+    } catch (error) { showToast(error.message, 'error'); }
+  });
 }
 
 async function beginReschedule(event) {
@@ -282,11 +324,6 @@ function escapeHtml(value) {
   try {
     await enterApp();
   } catch (_) {
-    state.token = '';
-    localStorage.removeItem('agendasaude_token');
-    authSection.classList.remove('hidden');
-    appSection.classList.add('hidden');
-    doctorSection.classList.add('hidden');
-    logoutButton.classList.add('hidden');
+    showLoginScreen();
   }
 })();

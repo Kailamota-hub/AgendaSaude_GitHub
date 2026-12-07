@@ -40,10 +40,10 @@
 
         <form id="loginForm" class="form-stack">
           <label>E-mail
-            <input id="loginEmail" type="email" value="maria@agendasaude.demo" required autocomplete="email">
+            <input id="loginEmail" type="email" maxlength="254" value="maria@agendasaude.demo" required autocomplete="email">
           </label>
           <label>Senha
-            <input id="loginPassword" type="password" value="123456" required autocomplete="current-password">
+            <input id="loginPassword" type="password" maxlength="128" value="123456" required autocomplete="current-password">
           </label>
           <button class="button primary" type="submit">Entrar no AgendaSaúde</button>
           <p class="hint">Demonstração: paciente (já preenchido); <strong>profissional@agendasaude.demo</strong> ou <strong>admin@agendasaude.demo</strong> (senha <strong>Demo2026!</strong>); demais profissionais: nome.sobrenome@agendasaude.demo. Use apenas dados fictícios.</p>
@@ -51,13 +51,13 @@
 
         <form id="registerForm" class="form-stack hidden">
           <label>Nome completo
-            <input id="registerName" type="text" minlength="3" required autocomplete="name">
+            <input id="registerName" type="text" minlength="3" maxlength="120" required autocomplete="name">
           </label>
           <label>E-mail
-            <input id="registerEmail" type="email" required autocomplete="email">
+            <input id="registerEmail" type="email" maxlength="254" required autocomplete="email">
           </label>
           <label>Senha
-            <input id="registerPassword" type="password" minlength="6" required autocomplete="new-password">
+            <input id="registerPassword" type="password" minlength="6" maxlength="128" required autocomplete="new-password">
           </label>
           <button class="button primary" type="submit">Criar cadastro</button>
         </form>

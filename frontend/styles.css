@@ -84,6 +84,7 @@ input:disabled, select:disabled, textarea:disabled { background: var(--bg); colo
 .button.primary { background: var(--primary); color: white; }
 .button.primary:hover { background: var(--primary-dark); }
 .button.secondary { background: #edf4f3; color: #36534e; }
+.button:disabled, .small-button:disabled { opacity: .6; cursor: progress; }
 .link-button { border: 0; background: none; color: var(--primary); font-weight: 700; }
 .hint { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
 
