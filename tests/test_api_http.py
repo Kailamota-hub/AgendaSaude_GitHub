@@ -504,14 +504,51 @@ class SecurityHeadersTest(ApiServerTestCase):
         self.assertEqual(len(csp), 1)
 
     def test_frontend_nao_usa_recursos_bloqueados_pela_csp(self):
-        # A CSP só permite scripts/estilos do próprio servidor: nada inline.
-        _, html, _ = self.request("GET", "/")
+        from html.parser import HTMLParser
+
+        class ScriptParser(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.scripts = []
+                self.inline_scripts = []
+                self.inside_script = False
+
+            def handle_starttag(self, tag, attrs):
+                if tag == "script":
+                    self.scripts.append(dict(attrs).get("src"))
+                    self.inside_script = True
+
+            def handle_endtag(self, tag):
+                if tag == "script":
+                    self.inside_script = False
+
+            def handle_data(self, data):
+                if self.inside_script and data.strip():
+                    self.inline_scripts.append(data)
+
+        status, html, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
         html = html.decode("utf-8")
+
         self.assertNotIn("<style", html)
         self.assertNotIn(" style=", html)
         self.assertNotIn(" onclick=", html)
-        self.assertEqual(html.count("<script"), 1)
-        self.assertIn('<script src="/app.js"', html)
+
+        parser = ScriptParser()
+        parser.feed(html)
+
+        self.assertIn("/app.js", parser.scripts)
+        self.assertFalse(parser.inline_scripts)
+
+        for src in parser.scripts:
+            self.assertIsNotNone(src)
+            self.assertTrue(src.startswith("/"))
+            self.assertFalse(src.startswith("//"))
+            self.assertNotIn("\\", src)
+
+            status, _, response = self.request("GET", src)
+            self.assertEqual(status, 200)
+            self.assert_security_headers(response)
 
 
 if __name__ == "__main__":
