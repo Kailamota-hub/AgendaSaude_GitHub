@@ -2,22 +2,66 @@
 from datetime import date
 import sqlite3
 
+APPOINTMENTS_V2_DDL = [
+    '''CREATE TABLE appointments_new (id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id),doctor_id INTEGER NOT NULL REFERENCES doctors(id),appointment_date TEXT NOT NULL,appointment_time TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'AGENDADA' CHECK(status IN ('AGENDADA','CONFIRMADA','REALIZADA','CANCELADA')),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)''',
+    'INSERT INTO appointments_new SELECT * FROM appointments',
+    'DROP TABLE appointments',
+    'ALTER TABLE appointments_new RENAME TO appointments',
+    'CREATE INDEX idx_appointments_doctor_date ON appointments(doctor_id,appointment_date,status)',
+    'CREATE INDEX idx_appointments_user ON appointments(user_id,status)',
+    "CREATE UNIQUE INDEX uq_appointments_active_slot ON appointments(doctor_id,appointment_date,appointment_time) WHERE status IN ('AGENDADA','CONFIRMADA','REALIZADA')",
+]
+
+
+def _rebuild(conn, statements):
+    """Recria uma tabela pelo procedimento recomendado do SQLite
+    (https://www.sqlite.org/lang_altertable.html#otheralter): cria a tabela nova, copia,
+    remove a antiga e renomeia a nova. Renomear a tabela ANTIGA reescreveria as FKs filhas
+    (ex.: clinical_records.appointment_id) para o nome temporário, que depois é removido."""
+    conn.commit()
+    conn.execute('PRAGMA foreign_keys=OFF')  # só tem efeito fora de transação
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            for statement in statements:
+                conn.execute(statement)
+            problems = conn.execute('PRAGMA foreign_key_check').fetchall()
+            if problems:
+                raise sqlite3.IntegrityError(f'Migração violaria chaves estrangeiras: {[tuple(p) for p in problems[:5]]}')
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    finally:
+        conn.execute('PRAGMA foreign_keys=ON')
+
+
+# Bancos criados pela branch feature/prontuario-profissional antes da unificação tinham
+# users.role ('PACIENTE'/'MEDICO') e users.doctor_id. Converte para o modelo do MVP:
+# pacientes viram 'patient'; contas MEDICO de demonstração (senha antiga) são removidas
+# quando nada as referencia e recriadas pelo seed com o vínculo doctors.user_id.
+USERS_FROM_FEATURE_BRANCH = [
+    '''CREATE TABLE users_new (id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,email TEXT NOT NULL UNIQUE,password_salt TEXT NOT NULL,password_hash TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,role TEXT NOT NULL DEFAULT 'patient' CHECK(role IN ('patient','professional','admin')))''',
+    '''INSERT INTO users_new (id,name,email,password_salt,password_hash,created_at,role)
+       SELECT id,name,email,password_salt,password_hash,created_at,'patient' FROM users u
+       WHERE u.role <> 'MEDICO'
+          OR EXISTS (SELECT 1 FROM appointments a WHERE a.user_id = u.id)
+          OR EXISTS (SELECT 1 FROM clinical_records c WHERE c.patient_id = u.id)''',
+    'DROP TABLE users',
+    'ALTER TABLE users_new RENAME TO users',
+]
+
+
 def migrate(conn, password_hash, times):
+    if 'doctor_id' in [r[1] for r in conn.execute('PRAGMA table_info(users)')]:
+        _rebuild(conn, USERS_FROM_FEATURE_BRANCH)
     if 'role' not in [r[1] for r in conn.execute('PRAGMA table_info(users)')]:
         conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'patient' CHECK(role IN ('patient','professional','admin'))")
     if 'user_id' not in [r[1] for r in conn.execute('PRAGMA table_info(doctors)')]:
         conn.execute('ALTER TABLE doctors ADD COLUMN user_id INTEGER REFERENCES users(id)')
     conn.commit()
     if 'CONFIRMADA' not in conn.execute("SELECT sql FROM sqlite_master WHERE name='appointments'").fetchone()[0]:
-        conn.executescript('''BEGIN IMMEDIATE;
-        ALTER TABLE appointments RENAME TO appointments_v1;
-        CREATE TABLE appointments (id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id),doctor_id INTEGER NOT NULL REFERENCES doctors(id),appointment_date TEXT NOT NULL,appointment_time TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'AGENDADA' CHECK(status IN ('AGENDADA','CONFIRMADA','REALIZADA','CANCELADA')),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
-        INSERT INTO appointments SELECT * FROM appointments_v1;
-        DROP TABLE appointments_v1;
-        CREATE INDEX idx_appointments_doctor_date ON appointments(doctor_id,appointment_date,status);
-        CREATE INDEX idx_appointments_user ON appointments(user_id,status);
-        CREATE UNIQUE INDEX uq_appointments_active_slot ON appointments(doctor_id,appointment_date,appointment_time) WHERE status IN ('AGENDADA','CONFIRMADA','REALIZADA');
-        COMMIT;''')
+        _rebuild(conn, APPOINTMENTS_V2_DDL)
     conn.executescript('''CREATE UNIQUE INDEX IF NOT EXISTS uq_doctor_user ON doctors(user_id);
     CREATE TABLE IF NOT EXISTS availability(doctor_id INTEGER REFERENCES doctors(id),weekday INTEGER CHECK(weekday BETWEEN 0 AND 6),time TEXT,PRIMARY KEY(doctor_id,weekday,time));
     CREATE TABLE IF NOT EXISTS availability_initialized(doctor_id INTEGER PRIMARY KEY REFERENCES doctors(id));''')

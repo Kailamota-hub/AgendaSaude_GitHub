@@ -10,15 +10,21 @@ import hmac
 import json
 import mimetypes
 import os
+import re
 import secrets
 import sqlite3
-from datetime import date
+from contextlib import contextmanager
+from datetime import date, datetime
+from functools import lru_cache
 import time
 try:
+    from . import clinical
     from .management import migrate, management_get, management_post, allowed_times
 except ImportError:
+    # Executado como script (python backend/app.py) ou importado como módulo "app".
     import sys
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.parent))
+    from backend import clinical
     from backend.management import migrate, management_get, management_post, allowed_times
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,7 +34,7 @@ from urllib.parse import parse_qs, urlparse
 ROOT_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = ROOT_DIR / "frontend"
 DATABASE_DIR = ROOT_DIR / "database"
-DB_PATH = DATABASE_DIR / "agendasaude.db"
+DB_PATH = Path(os.environ.get("AGENDA_DB_PATH") or DATABASE_DIR / "agendasaude.db")
 SCHEMA_PATH = DATABASE_DIR / "schema.sql"
 SEED_PATH = DATABASE_DIR / "seed.sql"
 HOST = os.environ.get("AGENDA_HOST", "127.0.0.1")
@@ -37,13 +43,79 @@ PORT = int(os.environ.get("AGENDA_PORT", "8000"))
 # Sessões em memória: adequadas apenas para esta prova de conceito.
 SESSIONS: dict[str, tuple[int, float]] = {}
 AVAILABLE_TIMES = ["08:00", "09:00", "10:00", "11:00", "13:00", "14:00", "15:00", "16:00"]
+SESSION_TTL_SECONDS = 28800
+# Contas profissionais de demonstração (senha Demo2026!) criadas para cada doctors.id
+# ainda sem vínculo. O doctor 1 normalmente já fica com profissional@agendasaude.demo
+# (management.migrate), então ana.martins só é criada se ele continuar sem conta.
+DEMO_PROFESSIONAL_PASSWORD = "Demo2026!"
+DEMO_PROFESSIONAL_EMAILS = {
+    1: "ana.martins@agendasaude.demo",
+    2: "beatriz.oliveira@agendasaude.demo",
+    3: "carlos.souza@agendasaude.demo",
+    4: "fernanda.lima@agendasaude.demo",
+    5: "rafael.santos@agendasaude.demo",
+}
+DOCTOR_RECORD_ROUTE = re.compile(r"^/api/doctor/appointments/([^/]+)/record$")
+CLINICAL_ERROR_STATUS = {
+    clinical.ValidationError: HTTPStatus.BAD_REQUEST,
+    clinical.NotFound: HTTPStatus.NOT_FOUND,
+    clinical.Conflict: HTTPStatus.CONFLICT,
+}
 
 
-def db_connection() -> sqlite3.Connection:
+# Limites de entrada: evitam corpos gigantes e senhas enormes (o PBKDF2 é
+# propositalmente custoso, então uma senha de vários MB consumiria muita CPU).
+MAX_BODY_BYTES = 64 * 1024
+MAX_NAME_LENGTH = 120
+MAX_EMAIL_LENGTH = 254
+MAX_PASSWORD_LENGTH = 128
+
+# Mesmo critério do <input type="email"> do HTML, exigindo ao menos um ponto
+# no domínio (ex.: nome@dominio.com).
+_EMAIL_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+EMAIL_PATTERN = re.compile(
+    r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@" + _EMAIL_LABEL + r"(?:\." + _EMAIL_LABEL + r")+",
+    re.IGNORECASE,
+)
+
+# Cabeçalhos de segurança enviados em todas as respostas (API e arquivos estáticos).
+# Scripts só do próprio servidor; estilos inline são permitidos porque os
+# gráficos do painel de gestão (charts.js) definem largura/cor via style="".
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; "
+        "frame-ancestors 'none'"
+    ),
+}
+
+
+class RequestBodyError(ValueError):
+    """Erro de leitura do corpo da requisição, com o status HTTP adequado."""
+
+    def __init__(self, message: str, status: int = HTTPStatus.BAD_REQUEST) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def current_datetime() -> datetime:
+    """Data e hora locais do servidor (isolado em função para facilitar testes)."""
+    return datetime.now()
+
+
+@contextmanager
+def db_connection():
     conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def password_hash(password: str, salt_hex: str | None = None) -> tuple[str, str]:
@@ -57,8 +129,57 @@ def verify_password(password: str, salt_hex: str, expected_hash: str) -> bool:
     return hmac.compare_digest(actual_hash, expected_hash)
 
 
+@lru_cache(maxsize=1)
+def dummy_credentials() -> tuple[str, str]:
+    """Salt e hash de uma senha aleatória, usados quando o e-mail não existe.
+
+    Assim o login sempre calcula um hash e o tempo de resposta não revela se o
+    e-mail está cadastrado.
+    """
+    return password_hash(secrets.token_hex(16))
+
+
+def valid_email(email: str) -> bool:
+    return len(email) <= MAX_EMAIL_LENGTH and EMAIL_PATTERN.fullmatch(email) is not None
+
+
+def open_times_for(selected_date: str) -> list[str]:
+    """Horários da grade ainda não passados na data informada (AAAA-MM-DD)."""
+    now = current_datetime()
+    if selected_date != now.date().isoformat():
+        return list(AVAILABLE_TIMES)
+    current_time = now.strftime("%H:%M")
+    return [slot for slot in AVAILABLE_TIMES if slot > current_time]
+
+
+def seed_professional_accounts(conn: sqlite3.Connection) -> None:
+    """Cria conta 'professional' para cada profissional ainda sem vínculo (idempotente).
+
+    Depende das colunas users.role e doctors.user_id criadas por management.migrate.
+    """
+    unlinked = conn.execute(
+        "SELECT id, name FROM doctors WHERE user_id IS NULL ORDER BY id"
+    ).fetchall()
+    for doctor in unlinked:
+        email = DEMO_PROFESSIONAL_EMAILS.get(doctor["id"])
+        if not email or conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
+            continue
+        salt, hashed = password_hash(DEMO_PROFESSIONAL_PASSWORD)
+        cur = conn.execute(
+            """INSERT INTO users (name, email, password_salt, password_hash, role)
+               VALUES (?, ?, ?, ?, 'professional')""",
+            (doctor["name"], email, salt, hashed),
+        )
+        conn.execute(
+            "UPDATE doctors SET user_id = ? WHERE id = ? AND user_id IS NULL",
+            (cur.lastrowid, doctor["id"]),
+        )
+    conn.commit()
+
+
 def initialize_database() -> None:
-    DATABASE_DIR.mkdir(parents=True, exist_ok=True)
+    """schema.sql → seed.sql/paciente demo → management.migrate → contas profissionais."""
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with db_connection() as conn:
         conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
         conn.executescript(SEED_PATH.read_text(encoding="utf-8"))
@@ -73,10 +194,39 @@ def initialize_database() -> None:
             )
         conn.commit()
         migrate(conn, password_hash, AVAILABLE_TIMES)
+        seed_professional_accounts(conn)
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict | None:
     return dict(row) if row is not None else None
+
+
+def user_profile(conn: sqlite3.Connection, user_id: int, include_created_at: bool = False) -> dict | None:
+    """Usuário no formato do contrato: {id, name, email, role, doctor|null}."""
+    row = conn.execute(
+        """SELECT u.id, u.name, u.email, u.role, u.created_at,
+                  d.id AS doctor_id, d.name AS doctor_name, d.specialty
+           FROM users u
+           LEFT JOIN doctors d ON d.user_id = u.id
+           WHERE u.id = ?""",
+        (user_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    profile = {
+        "id": row["id"],
+        "name": row["name"],
+        "email": row["email"],
+        "role": row["role"],
+        "doctor": (
+            {"id": row["doctor_id"], "name": row["doctor_name"], "specialty": row["specialty"]}
+            if row["role"] == "professional" and row["doctor_id"] is not None
+            else None
+        ),
+    }
+    if include_created_at:
+        profile["created_at"] = row["created_at"]
+    return profile
 
 
 class AgendaSaudeHandler(BaseHTTPRequestHandler):
@@ -84,6 +234,11 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt: str, *args) -> None:
         print(f"[{self.log_date_time_string()}] {self.client_address[0]} - {fmt % args}")
+
+    def end_headers(self) -> None:
+        for name, value in SECURITY_HEADERS.items():
+            self.send_header(name, value)
+        super().end_headers()
 
     def _send_json(self, payload: dict | list, status: int = HTTPStatus.OK) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -98,19 +253,31 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
         self._send_json({"error": message}, status)
 
     def _read_json(self) -> dict:
-        content_length = int(self.headers.get("Content-Length", "0") or "0")
-        if content_length > 65536:
-            raise ValueError("Requisição muito grande.")
-        if content_length <= 0:
+        raw_length = (self.headers.get("Content-Length") or "").strip()
+        if not raw_length:
             return {}
+        if not (raw_length.isascii() and raw_length.isdigit()):
+            raise RequestBodyError("Cabeçalho Content-Length inválido.")
+        content_length = int(raw_length)
+        if content_length == 0:
+            return {}
+        if content_length > MAX_BODY_BYTES:
+            raise RequestBodyError(
+                "Corpo da requisição muito grande.", HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+            )
         raw = self.rfile.read(content_length)
         try:
             data = json.loads(raw.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise ValueError("JSON inválido.") from exc
+            raise RequestBodyError("JSON inválido.") from exc
         if not isinstance(data, dict):
-            raise ValueError("O corpo da requisição deve ser um objeto JSON.")
+            raise RequestBodyError("O corpo da requisição deve ser um objeto JSON.")
         return data
+
+    def _send_body_error(self, exc: RequestBodyError) -> None:
+        # O corpo pode não ter sido lido; encerra a conexão para não reaproveitá-la.
+        self.close_connection = True
+        self._send_error_json(str(exc), exc.status)
 
     def _current_user_id(self) -> int | None:
         auth = self.headers.get("Authorization", "")
@@ -125,15 +292,80 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
             self._send_error_json("Autenticação necessária.", HTTPStatus.UNAUTHORIZED)
         return user_id
 
-    def _require_patient(self):
+    def _require_patient(self) -> int | None:
         uid = self._require_user()
-        if uid is None: return None
+        if uid is None:
+            return None
         with db_connection() as conn:
             row = conn.execute("SELECT role FROM users WHERE id=?", (uid,)).fetchone()
         if not row or row[0] != "patient":
             self._send_error_json("Área exclusiva do paciente.", 403)
             return None
         return uid
+
+    def _require_professional(self) -> int | None:
+        """Retorna o doctors.id vinculado ao profissional autenticado ou responde 401/403.
+
+        Admin também recebe 403: o prontuário não faz parte da gestão (LGPD).
+        """
+        user_id = self._require_user()
+        if user_id is None:
+            return None
+        with db_connection() as conn:
+            row = conn.execute(
+                """SELECT u.role, d.id AS doctor_id
+                   FROM users u LEFT JOIN doctors d ON d.user_id = u.id
+                   WHERE u.id = ?""",
+                (user_id,),
+            ).fetchone()
+        if not row or row["role"] != "professional" or row["doctor_id"] is None:
+            self._send_error_json("Acesso restrito a profissionais.", HTTPStatus.FORBIDDEN)
+            return None
+        return int(row["doctor_id"])
+
+    def _doctor_agenda(self, query: dict) -> None:
+        doctor_id = self._require_professional()
+        if doctor_id is None:
+            return
+        try:
+            reference = clinical.parse_week_start(query.get("start", [None])[0])
+            with db_connection() as conn:
+                agenda = clinical.build_week_agenda(conn, doctor_id, reference)
+        except clinical.ClinicalError as exc:
+            self._send_clinical_error(exc)
+            return
+        self._send_json(agenda)
+
+    def _doctor_record(self, raw_id: str, method: str) -> None:
+        doctor_id = self._require_professional()
+        if doctor_id is None:
+            return
+        appointment_id = self._parse_positive_int(raw_id)
+        if not appointment_id:
+            self._send_error_json("Identificador de consulta inválido.")
+            return
+        try:
+            if method == "PUT":
+                body = self._read_json()
+                with db_connection() as conn:
+                    bundle = clinical.save_record(conn, doctor_id, appointment_id, body)
+            else:
+                with db_connection() as conn:
+                    bundle = clinical.load_record_bundle(conn, doctor_id, appointment_id)
+        except RequestBodyError as exc:
+            self._send_body_error(exc)
+            return
+        except clinical.ClinicalError as exc:
+            self._send_clinical_error(exc)
+            return
+        except ValueError as exc:
+            self._send_error_json(str(exc))
+            return
+        self._send_json(bundle)
+
+    def _send_clinical_error(self, exc: clinical.ClinicalError) -> None:
+        status = CLINICAL_ERROR_STATUS.get(type(exc), HTTPStatus.BAD_REQUEST)
+        self._send_error_json(str(exc), status)
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -153,10 +385,17 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
             if user_id is None:
                 return
             with db_connection() as conn:
-                user = conn.execute(
-                    "SELECT id, name, email, created_at, role FROM users WHERE id = ?", (user_id,)
-                ).fetchone()
-            self._send_json({"user": row_to_dict(user)})
+                user = user_profile(conn, user_id, include_created_at=True)
+            self._send_json({"user": user})
+            return
+
+        if path == "/api/doctor/agenda":
+            self._doctor_agenda(query)
+            return
+
+        record_match = DOCTOR_RECORD_ROUTE.match(path)
+        if record_match:
+            self._doctor_record(record_match.group(1), "GET")
             return
 
         if path == "/api/doctors":
@@ -188,8 +427,10 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
                         (doctor_id, selected_date),
                     ).fetchall()
                 }
-                available = allowed_times(conn, doctor_id, selected_date)
-            slots = [time for time in available if time not in booked]
+                # Disponibilidade do profissional, sem os horários que já passaram hoje.
+                open_now = open_times_for(selected_date)
+                available = [slot for slot in allowed_times(conn, doctor_id, selected_date) if slot in open_now]
+            slots = [slot for slot in available if slot not in booked]
             self._send_json({"date": selected_date, "doctor_id": doctor_id, "slots": slots})
             return
 
@@ -222,8 +463,8 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
         path = parsed.path
         try:
             body = self._read_json()
-        except ValueError as exc:
-            self._send_error_json(str(exc))
+        except RequestBodyError as exc:
+            self._send_body_error(exc)
             return
 
         if path.startswith("/api/manage/"):
@@ -252,6 +493,10 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
 
     def do_PUT(self) -> None:
         parsed = urlparse(self.path)
+        record_match = DOCTOR_RECORD_ROUTE.match(parsed.path)
+        if record_match:
+            self._doctor_record(record_match.group(1), "PUT")
+            return
         if not parsed.path.startswith("/api/appointments/"):
             self._send_error_json("Rota não encontrada.", HTTPStatus.NOT_FOUND)
             return
@@ -264,8 +509,8 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
             return
         try:
             body = self._read_json()
-        except ValueError as exc:
-            self._send_error_json(str(exc))
+        except RequestBodyError as exc:
+            self._send_body_error(exc)
             return
         self._reschedule_appointment(user_id, appointment_id, body)
 
@@ -282,6 +527,9 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
             self._send_error_json("Identificador de consulta inválido.")
             return
         with db_connection() as conn:
+            if clinical.has_finalized_record(conn, appointment_id, user_id):
+                self._send_error_json("Consulta já realizada não pode ser cancelada.", HTTPStatus.CONFLICT)
+                return
             cur = conn.execute(
                 """UPDATE appointments
                    SET status = 'CANCELADA', updated_at = CURRENT_TIMESTAMP
@@ -289,7 +537,8 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
                 (appointment_id, user_id),
             )
             conn.commit()
-        if cur.rowcount == 0:
+            cancelled = cur.rowcount
+        if cancelled == 0:
             self._send_error_json("Consulta ativa não encontrada.", HTTPStatus.NOT_FOUND)
             return
         self._send_json({"message": "Consulta cancelada com sucesso."})
@@ -301,17 +550,24 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
         if len(name) < 3:
             self._send_error_json("Informe um nome válido.")
             return
-        if "@" not in email or "." not in email:
+        if len(name) > MAX_NAME_LENGTH:
+            self._send_error_json(f"O nome deve ter no máximo {MAX_NAME_LENGTH} caracteres.")
+            return
+        if not valid_email(email):
             self._send_error_json("Informe um e-mail válido.")
             return
         if len(password) < 6:
             self._send_error_json("A senha deve ter pelo menos 6 caracteres.")
             return
+        if len(password) > MAX_PASSWORD_LENGTH:
+            self._send_error_json(f"A senha deve ter no máximo {MAX_PASSWORD_LENGTH} caracteres.")
+            return
         salt, hashed = password_hash(password)
         try:
             with db_connection() as conn:
                 cur = conn.execute(
-                    "INSERT INTO users (name, email, password_salt, password_hash) VALUES (?, ?, ?, ?)",
+                    """INSERT INTO users (name, email, password_salt, password_hash, role)
+                       VALUES (?, ?, ?, ?, 'patient')""",
                     (name, email, salt, hashed),
                 )
                 conn.commit()
@@ -320,26 +576,37 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
             self._send_error_json("Este e-mail já está cadastrado.", HTTPStatus.CONFLICT)
             return
         token = secrets.token_urlsafe(32)
-        SESSIONS[token] = (int(user_id), time.time() + 28800)
-        self._send_json({"token": token, "user": {"id": user_id, "name": name, "email": email, "role": "patient"}}, HTTPStatus.CREATED)
+        SESSIONS[token] = (int(user_id), time.time() + SESSION_TTL_SECONDS)
+        self._send_json(
+            {"token": token, "user": {"id": user_id, "name": name, "email": email, "role": "patient", "doctor": None}},
+            HTTPStatus.CREATED,
+        )
 
     def _login(self, body: dict) -> None:
         email = str(body.get("email", "")).strip().lower()
         password = str(body.get("password", ""))
-        with db_connection() as conn:
-            row = conn.execute(
-                "SELECT id, name, email, password_salt, password_hash, role FROM users WHERE email = ?",
-                (email,),
-            ).fetchone()
-        if not row or not verify_password(password, row["password_salt"], row["password_hash"]):
+        row = None
+        user = None
+        authenticated = False
+        if len(email) <= MAX_EMAIL_LENGTH and len(password) <= MAX_PASSWORD_LENGTH:
+            with db_connection() as conn:
+                row = conn.execute(
+                    "SELECT id, password_salt, password_hash FROM users WHERE email = ?",
+                    (email,),
+                ).fetchone()
+                if row:
+                    authenticated = verify_password(password, row["password_salt"], row["password_hash"])
+                    if authenticated:
+                        user = user_profile(conn, row["id"])
+        if row is None:
+            dummy_salt, dummy_hash = dummy_credentials()
+            verify_password(password[:MAX_PASSWORD_LENGTH], dummy_salt, dummy_hash)
+        if not authenticated or user is None:
             self._send_error_json("E-mail ou senha inválidos.", HTTPStatus.UNAUTHORIZED)
             return
         token = secrets.token_urlsafe(32)
-        SESSIONS[token] = (int(row["id"]), time.time() + 28800)
-        self._send_json({
-            "token": token,
-            "user": {"id": row["id"], "name": row["name"], "email": row["email"], "role": row["role"]},
-        })
+        SESSIONS[token] = (int(row["id"]), time.time() + SESSION_TTL_SECONDS)
+        self._send_json({"token": token, "user": user})
 
     def _create_appointment(self, user_id: int, body: dict) -> None:
         doctor_id = self._parse_positive_int(body.get("doctor_id"))
@@ -367,10 +634,11 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
                     (user_id, doctor_id, selected_date, selected_time),
                 )
                 conn.commit()
+                appointment_id = cur.lastrowid
         except sqlite3.IntegrityError:
             self._send_error_json("Horário indisponível. Escolha outro horário.", HTTPStatus.CONFLICT)
             return
-        self._send_json({"message": "Consulta agendada com sucesso.", "appointment_id": cur.lastrowid}, HTTPStatus.CREATED)
+        self._send_json({"message": "Consulta agendada com sucesso.", "appointment_id": appointment_id}, HTTPStatus.CREATED)
 
     def _reschedule_appointment(self, user_id: int, appointment_id: int, body: dict) -> None:
         doctor_id = self._parse_positive_int(body.get("doctor_id"))
@@ -383,6 +651,9 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
         try:
             with db_connection() as conn:
                 conn.execute("BEGIN IMMEDIATE")
+                if clinical.has_finalized_record(conn, appointment_id, user_id):
+                    self._send_error_json("Consulta já realizada não pode ser reagendada.", HTTPStatus.CONFLICT)
+                    return
                 current = conn.execute(
                     "SELECT id FROM appointments WHERE id = ? AND user_id = ? AND status IN ('AGENDADA','CONFIRMADA')",
                     (appointment_id, user_id),
@@ -440,8 +711,13 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
     def _valid_date(value: str) -> bool:
         try:
             parsed = date.fromisoformat(value)
-            return parsed >= date.today()
-        except ValueError:
+            # Exige exatamente AAAA-MM-DD: o fromisoformat também aceita
+            # "20260910" ou "2026-W37-4", que gravariam a mesma data com textos
+            # diferentes e escapariam das checagens de horário/duplicidade.
+            if parsed.isoformat() != value:
+                return False
+            return parsed >= current_datetime().date()
+        except (TypeError, ValueError):
             return False
 
     def _validate_appointment_fields(self, doctor_id: int | None, selected_date: str, selected_time: str) -> str | None:
@@ -451,6 +727,8 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
             return "Selecione uma data válida a partir de hoje."
         if selected_time not in AVAILABLE_TIMES:
             return "Selecione um horário válido."
+        if selected_time not in open_times_for(selected_date):
+            return "Este horário já passou. Escolha outro horário."
         return None
 
     def _serve_static(self, requested_path: str) -> None:

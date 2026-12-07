@@ -40,3 +40,35 @@ ON appointments (user_id, status);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_appointments_active_slot
 ON appointments (doctor_id, appointment_date, appointment_time)
 WHERE status = 'AGENDADA';
+
+-- Prontuário (dados clínicos) registrado pelo profissional durante a consulta.
+-- Um por consulta; após FINALIZADO não pode mais ser alterado.
+-- Perfis (users.role), vínculo doctors.user_id e os status CONFIRMADA/REALIZADA de
+-- appointments são aplicados por backend/management.py (migrate) logo após este script.
+CREATE TABLE IF NOT EXISTS clinical_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    appointment_id INTEGER NOT NULL UNIQUE,
+    doctor_id INTEGER NOT NULL,
+    patient_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'RASCUNHO' CHECK (status IN ('RASCUNHO', 'FINALIZADO')),
+    chief_complaint TEXT,
+    anamnesis TEXT,
+    physical_exam TEXT,
+    diagnosis TEXT,
+    prescription TEXT,
+    notes TEXT,
+    blood_pressure TEXT,
+    heart_rate INTEGER,
+    temperature REAL,
+    weight REAL,
+    height INTEGER,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finalized_at TEXT,
+    FOREIGN KEY (appointment_id) REFERENCES appointments(id),
+    FOREIGN KEY (doctor_id) REFERENCES doctors(id),
+    FOREIGN KEY (patient_id) REFERENCES users(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_clinical_records_patient
+ON clinical_records (patient_id, status);
