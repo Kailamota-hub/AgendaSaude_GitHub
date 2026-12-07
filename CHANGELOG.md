@@ -21,6 +21,14 @@
   duplicidade, e sessão expirada leva de volta à tela de login;
 - CSP permite estilos inline, usados pelos gráficos do painel (scripts seguem
   restritos ao próprio servidor).
+- painel de gestão: mensagens aparecem como aviso flutuante, visível em qualquer
+  ponto da página (erros de carregamento ficam fixos);
+- painel de gestão: tabela mostra primeiro as próximas consultas e depois as
+  anteriores, em grupos com contagem;
+- painel de gestão: filtros de período, profissional e especialidade passam a
+  valer também para a tabela de consultas;
+- painel de gestão: aviso antes de descartar alterações de disponibilidade não
+  salvas (troca de profissional, "Sair" ou recarregar a página).
 
 ## 1.0.0 - Prova de conceito
 
