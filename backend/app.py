@@ -13,7 +13,7 @@ import os
 import re
 import secrets
 import sqlite3
-from contextlib import closing
+from contextlib import contextmanager
 from datetime import date, datetime
 from functools import lru_cache
 import time
@@ -63,16 +63,6 @@ CLINICAL_ERROR_STATUS = {
 }
 
 
-class _ClosingConnection(sqlite3.Connection):
-    """``with db_connection() as conn`` confirma/desfaz a transação e também fecha a conexão
-    (o gerenciador padrão do sqlite3 não fecha, o que mantém o arquivo travado no Windows)."""
-
-    def __exit__(self, *exc_info):
-        try:
-            return super().__exit__(*exc_info)
-        finally:
-            self.close()
-
 # Limites de entrada: evitam corpos gigantes e senhas enormes (o PBKDF2 é
 # propositalmente custoso, então uma senha de vários MB consumiria muita CPU).
 MAX_BODY_BYTES = 64 * 1024
@@ -116,11 +106,16 @@ def current_datetime() -> datetime:
     return datetime.now()
 
 
-def db_connection() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, factory=_ClosingConnection)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+@contextmanager
+def db_connection():
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def password_hash(password: str, salt_hex: str | None = None) -> tuple[str, str]:
@@ -185,7 +180,7 @@ def seed_professional_accounts(conn: sqlite3.Connection) -> None:
 def initialize_database() -> None:
     """schema.sql → seed.sql/paciente demo → management.migrate → contas profissionais."""
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with closing(db_connection()) as conn:
+    with db_connection() as conn:
         conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
         conn.executescript(SEED_PATH.read_text(encoding="utf-8"))
         existing = conn.execute(
@@ -301,7 +296,7 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
         uid = self._require_user()
         if uid is None:
             return None
-        with closing(db_connection()) as conn:
+        with db_connection() as conn:
             row = conn.execute("SELECT role FROM users WHERE id=?", (uid,)).fetchone()
         if not row or row[0] != "patient":
             self._send_error_json("Área exclusiva do paciente.", 403)
@@ -316,7 +311,7 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
         user_id = self._require_user()
         if user_id is None:
             return None
-        with closing(db_connection()) as conn:
+        with db_connection() as conn:
             row = conn.execute(
                 """SELECT u.role, d.id AS doctor_id
                    FROM users u LEFT JOIN doctors d ON d.user_id = u.id
@@ -334,7 +329,7 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
             return
         try:
             reference = clinical.parse_week_start(query.get("start", [None])[0])
-            with closing(db_connection()) as conn:
+            with db_connection() as conn:
                 agenda = clinical.build_week_agenda(conn, doctor_id, reference)
         except clinical.ClinicalError as exc:
             self._send_clinical_error(exc)
@@ -352,10 +347,10 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
         try:
             if method == "PUT":
                 body = self._read_json()
-                with closing(db_connection()) as conn:
+                with db_connection() as conn:
                     bundle = clinical.save_record(conn, doctor_id, appointment_id, body)
             else:
-                with closing(db_connection()) as conn:
+                with db_connection() as conn:
                     bundle = clinical.load_record_bundle(conn, doctor_id, appointment_id)
         except RequestBodyError as exc:
             self._send_body_error(exc)
@@ -389,7 +384,7 @@ class AgendaSaudeHandler(BaseHTTPRequestHandler):
             user_id = self._require_user()
             if user_id is None:
                 return
-            with closing(db_connection()) as conn:
+            with db_connection() as conn:
                 user = user_profile(conn, user_id, include_created_at=True)
             self._send_json({"user": user})
             return
