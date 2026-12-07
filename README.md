@@ -1,3 +1,13 @@
+# Agenda Saúde 2.0 — MVP
+
+Evolução do Projeto Integrador do quarto semestre para o quinto semestre.
+
+**[Guia da versão 2.0: execução, contas, atualização e limitações](docs/MVP_5_SEMESTRE.md)**
+
+Execute `python backend/app.py` e acesse http://127.0.0.1:8000. Testes: `python -m unittest discover -s tests`.
+
+[Documentação original da prova de conceito](docs/README_V1.md).
+
 # AgendaSaúde
 
 Prova de conceito desenvolvida para o **Projeto Integrador – Segunda Etapa** do curso de Tecnologia em Análise e Desenvolvimento de Sistemas / TSI do SENAC.
@@ -30,7 +40,9 @@ A prova de conceito implementa o seguinte fluxo:
 - Reagendamento de consultas;
 - Cancelamento de consultas;
 - Persistência de dados em banco SQLite;
-- Interface web integrada ao backend.
+- Interface web integrada ao backend;
+- **Perfis** `patient`, `professional` e `admin`, com painel de gestão (`gestao.html`): disponibilidade semanal, confirmação/realização de consultas e indicadores;
+- **Área do profissional**: após o login com perfil profissional, agenda de atendimentos da semana e registro do prontuário (dados clínicos) durante a consulta, com rascunho, finalização (a consulta passa a `REALIZADA`) e histórico do paciente, além de link para o painel de disponibilidade.
 
 ---
 
@@ -74,7 +86,10 @@ AgendaSaude_GitHub/
 │   └── PULL_REQUEST_TEMPLATE.md
 │
 ├── backend/
-│   └── app.py
+│   ├── app.py
+│   ├── clinical.py
+│   ├── demo_data.py
+│   └── management.py
 │
 ├── database/
 │   ├── README.md
@@ -82,19 +97,28 @@ AgendaSaude_GitHub/
 │   └── seed.sql
 │
 ├── docs/
+│   ├── entrega_5_semestre/
 │   ├── primeira-etapa/
 │   │   └── Projeto_Integrador_PARTE_1_2026.docx
 │   ├── API.md
 │   ├── ARQUITETURA.md
 │   ├── ENTREGA_SEGUNDA_ETAPA.md
+│   ├── MVP_5_SEMESTRE.md
+│   ├── README_V1.md
 │   └── Projeto_Integrador_SEGUNDA_ETAPA.docx
 │
 ├── frontend/
 │   ├── app.js
+│   ├── charts.js
+│   ├── doctor.js
+│   ├── gestao.css
+│   ├── gestao.html
+│   ├── gestao.js
 │   ├── index.html
 │   └── styles.css
 │
 ├── scripts/
+│   ├── check_integration.py
 │   └── smoke_test.py
 │
 ├── tests/
@@ -104,7 +128,9 @@ AgendaSaude_GitHub/
 │   │   └── ReagendarConsulta.py
 │   ├── README.md
 │   ├── __init__.py
+│   ├── test_clinical.py
 │   ├── test_database_constraints.py
+│   ├── test_mvp.py
 │   ├── test_parse_positive_int.py
 │   ├── test_password.py
 │   ├── test_slots.py
@@ -238,23 +264,32 @@ http://127.0.0.1:8000
 
 ---
 
-## Usuário de demonstração
+## Contas de demonstração
 
-Para testar rapidamente o sistema:
+Criadas automaticamente na inicialização (somente dados fictícios):
 
-**E-mail**
+| Perfil | E-mail | Senha | Observação |
+|---|---|---|---|
+| Paciente | `maria@agendasaude.demo` | `123456` | Agenda, reagenda e cancela consultas |
+| Profissional | `profissional@agendasaude.demo` | `Demo2026!` | Dra. Ana Martins — Clínica Geral |
+| Profissional | `beatriz.oliveira@agendasaude.demo` | `Demo2026!` | Dra. Beatriz Oliveira — Pediatria |
+| Profissional | `carlos.souza@agendasaude.demo` | `Demo2026!` | Dr. Carlos Souza — Cardiologia |
+| Profissional | `fernanda.lima@agendasaude.demo` | `Demo2026!` | Dra. Fernanda Lima — Ginecologia |
+| Profissional | `rafael.santos@agendasaude.demo` | `Demo2026!` | Dr. Rafael Santos — Ortopedia |
+| Administrador | `admin@agendasaude.demo` | `Demo2026!` | Painel de gestão de todos os profissionais |
 
-```text
-maria@agendasaude.demo
-```
+Também é possível criar um novo cadastro diretamente pela aplicação (cadastros são sempre de pacientes).
 
-**Senha**
+### Área do profissional
 
-```text
-123456
-```
-
-Também é possível criar um novo cadastro diretamente pela aplicação.
+Ao entrar com uma conta profissional, a tela inicial mostra a **agenda semanal** (consultas
+agendadas, confirmadas e realizadas da semana, com o status do prontuário) e permite abrir o
+**prontuário** de cada consulta a partir do dia do atendimento: salvar rascunho, finalizar
+(queixa principal e diagnóstico obrigatórios) e consultar o histórico clínico do paciente.
+Ao finalizar, o prontuário não pode mais ser alterado, a consulta passa a `REALIZADA` e não
+pode mais ser cancelada nem reagendada pelo paciente. A área traz um link para o painel de
+disponibilidade e gestão (`gestao.html`). O administrador usa apenas o painel de gestão e
+não acessa prontuários.
 
 ---
 
@@ -287,9 +322,9 @@ database/schema.sql
 database/seed.sql
 ```
 
-O arquivo `database/agendasaude.db` é criado localmente e não precisa ser versionado no GitHub.
+O arquivo `database/agendasaude.db` é criado localmente e não precisa ser versionado no GitHub. Outro caminho pode ser definido pela variável de ambiente `AGENDA_DB_PATH`.
 
-O sistema também cria automaticamente o usuário de demonstração caso ele ainda não exista.
+O sistema também cria automaticamente as contas de demonstração caso ainda não existam. Bancos criados por versões anteriores são atualizados na inicialização por `backend/management.py` (perfis em `users.role`, vínculo `doctors.user_id`, novos status de consulta, disponibilidade semanal) e pela tabela `clinical_records`, sem perda de dados e preservando as chaves estrangeiras do prontuário.
 
 ---
 
@@ -303,16 +338,25 @@ GET    /api/me
 GET    /api/doctors
 GET    /api/slots
 GET    /api/appointments
+GET    /api/doctor/agenda?start=AAAA-MM-DD
+GET    /api/doctor/appointments/{id}/record
+GET    /api/manage/overview
+GET    /api/manage/availability?doctor_id=1
 
 POST   /api/register
 POST   /api/login
 POST   /api/logout
 POST   /api/appointments
+POST   /api/manage/availability
+POST   /api/manage/status
 
 PUT    /api/appointments/{id}
+PUT    /api/doctor/appointments/{id}/record
 
 DELETE /api/appointments/{id}
 ```
+
+As rotas `/api/appointments*` são do perfil paciente; `/api/doctor/*` exigem perfil `professional` vinculado a um profissional (o administrador recebe `403`); `/api/manage/*` atendem profissional e administrador.
 
 A documentação detalhada está disponível em:
 
@@ -340,7 +384,21 @@ Os testes unitários do backend podem ser executados com:
 python -m unittest discover -s tests -v
 ```
 
-Eles verificam regras como validação de dados, senhas e disponibilidade de horários.
+Eles verificam regras como validação de dados, senhas, disponibilidade de horários, o fluxo do MVP (`test_mvp.py`) e as regras da área do profissional (agenda semanal, prontuário, perfis, contas profissionais e migração segura do banco).
+
+### Verificação de integração (área do profissional)
+
+Sobe o servidor real na porta `8765` (variável `CHECK_PORT`) com um banco isolado na pasta temporária do sistema e percorre pela API o fluxo paciente → profissional, as restrições do administrador e a disponibilidade semanal:
+
+```bash
+python scripts/check_integration.py
+```
+
+Ao final imprime `Integração OK` e deixa o servidor ativo em `http://127.0.0.1:8765` para conferência no navegador. Para encerrá-lo:
+
+```bash
+python scripts/check_integration.py --stop
+```
 
 ### Testes automatizados de interface
 
@@ -422,3 +480,8 @@ para informações sobre a licença do projeto.
 ## Observação
 
 Este repositório é uma prova de conceito acadêmica. Para produção, seria necessário reforçar autenticação, autorização, proteção de dados pessoais, logs, testes automatizados, observabilidade, política de backup e implantação segura.
+
+## Revisão do dashboard 2.0
+No Windows, execute `iniciar.bat` para carregar dados fictícios e abrir o navegador. Login administrativo: `admin@agendasaude.demo` / `Demo2026!` (demais contas na tabela de [contas de demonstração](#contas-de-demonstração)). O painel inclui quatro gráficos e filtros. Documentação acadêmica em `docs/entrega_5_semestre/`. Para iniciar sem amostra, use `python backend/app.py`.
+
+Revisão pontual no mvp-5-semestre.

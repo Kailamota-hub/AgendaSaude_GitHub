@@ -1,0 +1,364 @@
+openapi: 3.0.3
+info:
+  title: AgendaSaúde — API da área do profissional
+  version: 1.2.0
+  description: |
+    Contrato da interface entre o backend (`backend/`) e o frontend (`frontend/`) para a
+    área do profissional: autenticação com perfil, lista de atendimentos da semana e registro
+    dos dados clínicos (prontuário) durante a consulta. Versão 1.2 alinhada à branch
+    `mvp-5-semestre` (perfis, status da consulta e disponibilidade semanal).
+
+    Convenções herdadas da API existente (não quebrar os clientes atuais):
+    - campos em `snake_case`;
+    - erros sempre no envelope `{"error": "<mensagem em pt-BR>"}`;
+    - sessão por token opaco enviado em `Authorization: Bearer <token>`;
+    - datas `AAAA-MM-DD` (`format: date`), horários `HH:MM`, timestamps SQLite `AAAA-MM-DD HH:MM:SS` (UTC).
+
+    Perfis (`users.role`): `patient` (cadastro público), `professional` (conta vinculada a um
+    registro de `doctors` por `doctors.user_id`) e `admin`. Rotas `/doctor/*` exigem perfil
+    `professional` com vínculo e só acessam consultas do próprio profissional; `admin` recebe
+    `403`, pois o prontuário não faz parte da gestão administrativa (LGPD).
+
+    Status da consulta: `AGENDADA`, `CONFIRMADA`, `REALIZADA` e `CANCELADA`. Finalizar o
+    prontuário marca a consulta como `REALIZADA` quando ainda estiver `AGENDADA` ou `CONFIRMADA`.
+    A disponibilidade semanal (`/api/manage/availability`, fora deste contrato) limita apenas
+    novos agendamentos e não altera consultas existentes.
+
+    Efeito sobre rotas existentes do paciente: uma consulta com prontuário `FINALIZADO` não pode
+    mais ser cancelada (`DELETE /appointments/{id}`) nem reagendada (`PUT /appointments/{id}`);
+    ambas respondem `409`.
+servers:
+  - url: /api
+    description: Mesmo origem do frontend (servidor único `backend/app.py`)
+tags:
+  - name: Autenticação
+  - name: Agenda do médico
+  - name: Prontuário
+security:
+  - bearerAuth: []
+paths:
+  /login:
+    post:
+      tags: [Autenticação]
+      summary: Autentica paciente ou médico e devolve o token de sessão
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+            examples:
+              medico:
+                value: { email: profissional@agendasaude.demo, password: 'Demo2026!' }
+      responses:
+        '200':
+          description: Sessão criada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoginResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /logout:
+    post:
+      tags: [Autenticação]
+      summary: Encerra a sessão do token informado
+      responses:
+        '200':
+          description: Sessão encerrada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MessageResponse' }
+  /me:
+    get:
+      tags: [Autenticação]
+      summary: Usuário autenticado com perfil e profissional vinculado
+      responses:
+        '200':
+          description: Usuário autenticado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MeResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /doctor/agenda:
+    get:
+      tags: [Agenda do médico]
+      summary: Atendimentos da semana (segunda a domingo) do médico autenticado
+      description: |
+        Retorna sempre os 7 dias da semana que contém `start` (ou a semana atual quando omitido),
+        cada um com suas consultas `AGENDADA`, `CONFIRMADA` ou `REALIZADA` ordenadas por horário.
+        Consultas canceladas não aparecem. `summary` contabiliza a semana inteira.
+      parameters:
+        - name: start
+          in: query
+          required: false
+          description: Qualquer data da semana desejada; o servidor normaliza para a segunda-feira.
+          schema: { type: string, format: date }
+          example: '2026-12-07'
+      responses:
+        '200':
+          description: Agenda semanal
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WeekAgenda' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /doctor/appointments/{appointment_id}/record:
+    parameters:
+      - name: appointment_id
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    get:
+      tags: [Prontuário]
+      summary: Dados da consulta, prontuário atual e histórico clínico do paciente
+      responses:
+        '200':
+          description: Prontuário da consulta
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecordBundle' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Prontuário]
+      summary: Salva o rascunho ou finaliza o prontuário da consulta
+      description: |
+        Substitui todos os campos clínicos pelo corpo enviado (campos omitidos ficam `null`).
+        Com `finalize: true` o prontuário passa a `FINALIZADO`, exige `chief_complaint` e
+        `diagnosis` preenchidos, não pode mais ser alterado e a consulta passa a `REALIZADA`.
+        Regras de estado (`409`): consulta `CANCELADA`, data da consulta posterior a hoje,
+        ou prontuário já finalizado.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RecordInput' }
+            examples:
+              rascunho:
+                value:
+                  chief_complaint: Dor de cabeça há 3 dias
+                  blood_pressure: '130/85'
+                  heart_rate: 78
+                  temperature: 36.8
+                  finalize: false
+      responses:
+        '200':
+          description: Prontuário salvo; devolve o estado atualizado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecordBundle' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Token opaco devolvido por `POST /login` (sessão em memória).
+  responses:
+    BadRequest:
+      description: Dados inválidos
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Sem sessão válida ou credenciais inválidas
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Usuário autenticado sem perfil professional vinculado (inclui admin)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Consulta inexistente ou de outro profissional
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Estado da consulta ou do prontuário não permite a operação
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string, example: Prontuário já finalizado não pode ser alterado. }
+    MessageResponse:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 1 }
+    Role:
+      type: string
+      enum: [patient, professional, admin]
+    DoctorRef:
+      type: object
+      required: [id, name, specialty]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        specialty: { type: string }
+    PatientRef:
+      type: object
+      required: [id, name, email]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        email: { type: string }
+    User:
+      type: object
+      required: [id, name, email, role, doctor]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        email: { type: string }
+        role: { $ref: '#/components/schemas/Role' }
+        doctor:
+          description: Profissional vinculado quando `role` é `professional`; `null` nos demais perfis.
+          allOf: [{ $ref: '#/components/schemas/DoctorRef' }]
+          nullable: true
+        created_at: { type: string }
+    LoginResponse:
+      type: object
+      required: [token, user]
+      properties:
+        token: { type: string }
+        user: { $ref: '#/components/schemas/User' }
+    MeResponse:
+      type: object
+      required: [user]
+      properties:
+        user: { $ref: '#/components/schemas/User' }
+    RecordStatus:
+      type: string
+      description: Situação do atendimento na agenda (`PENDENTE` = ainda sem prontuário).
+      enum: [PENDENTE, RASCUNHO, FINALIZADO]
+    AgendaItem:
+      type: object
+      required: [id, appointment_date, appointment_time, status, patient, record_status]
+      properties:
+        id: { type: integer }
+        appointment_date: { type: string, format: date }
+        appointment_time: { type: string, example: '09:00' }
+        status: { type: string, enum: [AGENDADA, CONFIRMADA, REALIZADA] }
+        patient: { $ref: '#/components/schemas/PatientRef' }
+        record_status: { $ref: '#/components/schemas/RecordStatus' }
+    AgendaDay:
+      type: object
+      required: [date, appointments]
+      properties:
+        date: { type: string, format: date }
+        appointments:
+          type: array
+          items: { $ref: '#/components/schemas/AgendaItem' }
+    WeekSummary:
+      type: object
+      required: [total, finalized, pending]
+      properties:
+        total: { type: integer, description: Consultas agendadas na semana }
+        finalized: { type: integer, description: Com prontuário FINALIZADO }
+        pending: { type: integer, description: total - finalized }
+    WeekAgenda:
+      type: object
+      required: [week_start, week_end, doctor, summary, days]
+      properties:
+        week_start: { type: string, format: date, description: Segunda-feira }
+        week_end: { type: string, format: date, description: Domingo }
+        doctor: { $ref: '#/components/schemas/DoctorRef' }
+        summary: { $ref: '#/components/schemas/WeekSummary' }
+        days:
+          type: array
+          minItems: 7
+          maxItems: 7
+          items: { $ref: '#/components/schemas/AgendaDay' }
+    ClinicalFields:
+      type: object
+      description: |
+        Campos clínicos. Textos com até 4000 caracteres (espaços nas pontas removidos; vazio vira `null`).
+        Faixas aceitas: `heart_rate` 20–250 bpm, `temperature` 30–45 °C, `weight` 0.5–400 kg,
+        `height` 30–250 cm, `blood_pressure` no formato `SIS/DIA` (ex.: `120/80`).
+      properties:
+        chief_complaint: { type: string, nullable: true, maxLength: 4000, description: Queixa principal }
+        anamnesis: { type: string, nullable: true, maxLength: 4000, description: História clínica / anamnese }
+        physical_exam: { type: string, nullable: true, maxLength: 4000, description: Exame físico }
+        diagnosis: { type: string, nullable: true, maxLength: 4000, description: Hipótese diagnóstica / diagnóstico }
+        prescription: { type: string, nullable: true, maxLength: 4000, description: Prescrição e condutas }
+        notes: { type: string, nullable: true, maxLength: 4000, description: Observações }
+        blood_pressure: { type: string, nullable: true, pattern: '^\d{2,3}/\d{2,3}$', example: '120/80' }
+        heart_rate: { type: integer, nullable: true, minimum: 20, maximum: 250 }
+        temperature: { type: number, nullable: true, minimum: 30, maximum: 45 }
+        weight: { type: number, nullable: true, minimum: 0.5, maximum: 400 }
+        height: { type: integer, nullable: true, minimum: 30, maximum: 250 }
+    RecordInput:
+      allOf:
+        - $ref: '#/components/schemas/ClinicalFields'
+        - type: object
+          properties:
+            finalize: { type: boolean, default: false }
+    ClinicalRecord:
+      allOf:
+        - $ref: '#/components/schemas/ClinicalFields'
+        - type: object
+          required: [id, appointment_id, status, created_at, updated_at, finalized_at]
+          properties:
+            id: { type: integer }
+            appointment_id: { type: integer }
+            status: { type: string, enum: [RASCUNHO, FINALIZADO] }
+            created_at: { type: string }
+            updated_at: { type: string }
+            finalized_at: { type: string, nullable: true }
+    AppointmentDetail:
+      type: object
+      required: [id, appointment_date, appointment_time, status, doctor, patient]
+      properties:
+        id: { type: integer }
+        appointment_date: { type: string, format: date }
+        appointment_time: { type: string }
+        status: { type: string, enum: [AGENDADA, CONFIRMADA, REALIZADA, CANCELADA] }
+        doctor: { $ref: '#/components/schemas/DoctorRef' }
+        patient: { $ref: '#/components/schemas/PatientRef' }
+    HistoryItem:
+      type: object
+      description: Prontuário FINALIZADO anterior do mesmo paciente (qualquer profissional).
+      required: [appointment_id, appointment_date, appointment_time, doctor, chief_complaint, diagnosis, prescription, finalized_at]
+      properties:
+        appointment_id: { type: integer }
+        appointment_date: { type: string, format: date }
+        appointment_time: { type: string }
+        doctor: { $ref: '#/components/schemas/DoctorRef' }
+        chief_complaint: { type: string, nullable: true }
+        diagnosis: { type: string, nullable: true }
+        prescription: { type: string, nullable: true }
+        finalized_at: { type: string }
+    RecordBundle:
+      type: object
+      required: [appointment, record, editable, history]
+      properties:
+        appointment: { $ref: '#/components/schemas/AppointmentDetail' }
+        record:
+          description: Prontuário desta consulta; `null` enquanto não houver registro.
+          allOf: [{ $ref: '#/components/schemas/ClinicalRecord' }]
+          nullable: true
+        editable:
+          type: boolean
+          description: Verdadeiro quando a consulta não está CANCELADA, a data é hoje ou anterior e o prontuário não foi finalizado.
+        history:
+          type: array
+          description: Até 10 registros, do mais recente ao mais antigo, excluindo esta consulta.
+          items: { $ref: '#/components/schemas/HistoryItem' }

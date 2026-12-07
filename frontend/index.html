@@ -22,7 +22,7 @@
   <main class="page-shell">
     <section id="authSection" class="auth-layout">
       <div class="hero-card">
-        <span class="eyebrow">PROVA DE CONCEITO</span>
+        <span class="eyebrow">MVP • VERSÃO 2.0</span>
         <h1>Seu atendimento começa antes da consulta.</h1>
         <p>Consulte especialidades, escolha um horário disponível e acompanhe seus agendamentos sem filas presenciais.</p>
         <div class="feature-list">
@@ -40,24 +40,24 @@
 
         <form id="loginForm" class="form-stack">
           <label>E-mail
-            <input id="loginEmail" type="email" value="maria@agendasaude.demo" required autocomplete="email">
+            <input id="loginEmail" type="email" maxlength="254" value="maria@agendasaude.demo" required autocomplete="email">
           </label>
           <label>Senha
-            <input id="loginPassword" type="password" value="123456" required autocomplete="current-password">
+            <input id="loginPassword" type="password" maxlength="128" value="123456" required autocomplete="current-password">
           </label>
           <button class="button primary" type="submit">Entrar no AgendaSaúde</button>
-          <p class="hint">Acesso de demonstração já preenchido para facilitar a apresentação.</p>
+          <p class="hint">Demonstração: paciente (já preenchido); <strong>profissional@agendasaude.demo</strong> ou <strong>admin@agendasaude.demo</strong> (senha <strong>Demo2026!</strong>); demais profissionais: nome.sobrenome@agendasaude.demo. Use apenas dados fictícios.</p>
         </form>
 
         <form id="registerForm" class="form-stack hidden">
           <label>Nome completo
-            <input id="registerName" type="text" minlength="3" required autocomplete="name">
+            <input id="registerName" type="text" minlength="3" maxlength="120" required autocomplete="name">
           </label>
           <label>E-mail
-            <input id="registerEmail" type="email" required autocomplete="email">
+            <input id="registerEmail" type="email" maxlength="254" required autocomplete="email">
           </label>
           <label>Senha
-            <input id="registerPassword" type="password" minlength="6" required autocomplete="new-password">
+            <input id="registerPassword" type="password" minlength="6" maxlength="128" required autocomplete="new-password">
           </label>
           <button class="button primary" type="submit">Criar cadastro</button>
         </form>
@@ -126,9 +126,147 @@
         <div id="appointmentsList" class="appointments-list"></div>
       </section>
     </section>
+
+    <section id="doctorSection" class="hidden" aria-labelledby="doctorWelcomeTitle">
+      <div class="welcome-row">
+        <div>
+          <span class="eyebrow">ÁREA DO PROFISSIONAL</span>
+          <h1 id="doctorWelcomeTitle">Olá!</h1>
+          <p>Acompanhe seus atendimentos da semana e registre os dados clínicos de cada consulta.</p>
+        </div>
+        <div class="status-pill"><span></span>Sistema disponível</div>
+      </div>
+
+      <div id="doctorAgendaView">
+        <div class="dashboard-grid">
+          <section class="panel agenda-panel" aria-labelledby="agendaTitle">
+            <div class="panel-heading">
+              <div>
+                <span class="step-label">AGENDA</span>
+                <h2 id="agendaTitle" tabindex="-1">Atendimentos da semana</h2>
+                <p id="weekRangeLabel" class="week-range" aria-live="polite">—</p>
+              </div>
+              <div class="week-nav" role="group" aria-label="Navegação entre semanas">
+                <button id="prevWeekButton" class="small-button" type="button" aria-label="Semana anterior">‹ Anterior</button>
+                <button id="currentWeekButton" class="small-button" type="button">Semana atual</button>
+                <button id="nextWeekButton" class="small-button" type="button" aria-label="Próxima semana">Próxima ›</button>
+              </div>
+            </div>
+            <div id="doctorAgendaList" class="agenda-days" aria-busy="false"></div>
+          </section>
+
+          <aside class="panel summary-panel" aria-labelledby="doctorSummaryTitle">
+            <span class="step-label">RESUMO</span>
+            <h2 id="doctorSummaryTitle">Minha semana</h2>
+            <div class="stats week-stats" aria-live="polite">
+              <div><strong id="weekTotalCount">0</strong><span>Na semana</span></div>
+              <div><strong id="weekFinalizedCount">0</strong><span>Finalizados</span></div>
+              <div><strong id="weekPendingCount">0</strong><span>Pendentes</span></div>
+            </div>
+            <div class="journey-note">
+              <strong id="doctorSpecialty">Profissional</strong>
+              <p>Agenda → atendimento → registro clínico → finalização.</p>
+            </div>
+            <button id="doctorRefreshButton" class="button secondary summary-action" type="button">Atualizar agenda</button>
+            <a id="doctorManagementLink" class="button secondary summary-action" href="/gestao.html">Disponibilidade e painel de gestão</a>
+            <p class="hint summary-hint">Alterações na disponibilidade semanal valem apenas para novos agendamentos; consultas já marcadas são preservadas.</p>
+          </aside>
+        </div>
+      </div>
+
+      <div id="recordView" class="hidden">
+        <section class="panel record-panel" aria-labelledby="recordTitle">
+          <div class="panel-heading">
+            <div>
+              <span class="step-label">ATENDIMENTO</span>
+              <h2 id="recordTitle" tabindex="-1">Prontuário da consulta</h2>
+            </div>
+            <button id="backToAgendaButton" class="link-button" type="button">← Voltar para a agenda</button>
+          </div>
+
+          <div class="appointment-card record-summary">
+            <div class="appointment-main">
+              <div class="date-badge"><strong id="recordTimeBadge">—</strong><span>horário</span></div>
+              <div class="appointment-info">
+                <strong id="recordPatientName">—</strong>
+                <span id="recordPatientEmail">—</span>
+                <div><span id="recordStatusTag" class="status-tag pending">PENDENTE</span></div>
+              </div>
+            </div>
+            <dl class="record-meta">
+              <div><dt>Data e horário</dt><dd id="recordWhen">—</dd></div>
+              <div><dt>Especialidade</dt><dd id="recordSpecialty">—</dd></div>
+            </dl>
+          </div>
+
+          <p id="recordNote" class="record-note" role="status" aria-live="polite"></p>
+
+          <form id="recordForm">
+            <fieldset id="recordFieldset" class="record-fieldset">
+              <legend class="field-label">Sinais vitais</legend>
+              <div class="vitals-grid">
+                <label>Pressão arterial
+                  <input id="recordBloodPressure" type="text" inputmode="numeric" placeholder="120/80" pattern="\d{2,3}/\d{2,3}" title="Use o formato sistólica/diastólica, por exemplo 120/80." maxlength="7" autocomplete="off">
+                </label>
+                <label>Frequência cardíaca (bpm)
+                  <input id="recordHeartRate" type="number" inputmode="numeric" min="20" max="250" step="1" autocomplete="off">
+                </label>
+                <label>Temperatura (°C)
+                  <input id="recordTemperature" type="number" inputmode="decimal" min="30" max="45" step="0.1" autocomplete="off">
+                </label>
+                <label>Peso (kg)
+                  <input id="recordWeight" type="number" inputmode="decimal" min="0.5" max="400" step="0.1" autocomplete="off">
+                </label>
+                <label>Altura (cm)
+                  <input id="recordHeight" type="number" inputmode="numeric" min="30" max="250" step="1" autocomplete="off">
+                </label>
+              </div>
+
+              <div class="form-grid record-grid">
+                <label class="full-width">Queixa principal <span aria-hidden="true">*</span>
+                  <textarea id="recordChiefComplaint" rows="2" maxlength="4000" required></textarea>
+                </label>
+                <label class="full-width">Anamnese
+                  <textarea id="recordAnamnesis" rows="4" maxlength="4000"></textarea>
+                </label>
+                <label>Exame físico
+                  <textarea id="recordPhysicalExam" rows="4" maxlength="4000"></textarea>
+                </label>
+                <label>Diagnóstico <span aria-hidden="true">*</span>
+                  <textarea id="recordDiagnosis" rows="4" maxlength="4000" required></textarea>
+                </label>
+                <label>Prescrição / conduta
+                  <textarea id="recordPrescription" rows="4" maxlength="4000"></textarea>
+                </label>
+                <label>Observações
+                  <textarea id="recordNotes" rows="4" maxlength="4000"></textarea>
+                </label>
+              </div>
+            </fieldset>
+
+            <div id="recordActions" class="record-actions">
+              <p class="hint">* Obrigatórios para finalizar o atendimento.</p>
+              <button id="recordSaveDraft" class="button secondary" type="submit" formnovalidate>Salvar rascunho</button>
+              <button id="recordFinalize" class="button primary" type="submit">Finalizar atendimento</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="panel appointments-panel" aria-labelledby="recordHistoryTitle">
+          <div class="panel-heading">
+            <div>
+              <span class="step-label">HISTÓRICO</span>
+              <h2 id="recordHistoryTitle">Atendimentos anteriores do paciente</h2>
+            </div>
+          </div>
+          <div id="recordHistoryList" class="appointments-list"></div>
+        </section>
+      </div>
+    </section>
   </main>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/doctor.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>
